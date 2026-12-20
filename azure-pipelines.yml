@@ -1,0 +1,63 @@
+# Azure DevOps pipeline. Pull requests: build and test. Main: also publish the app and a migration bundle,
+# so a release stage can apply the migrations and deploy the exact package that was tested.
+
+trigger:
+  branches:
+    include: [main]
+
+pr:
+  branches:
+    include: [main]
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  buildConfiguration: Release
+
+steps:
+  - task: UseDotNet@2
+    displayName: Install .NET SDK
+    inputs:
+      packageType: sdk
+      version: 11.0.x
+
+  - script: dotnet restore
+    displayName: Restore
+
+  - script: dotnet build --no-restore --configuration $(buildConfiguration)
+    displayName: Build (warnings are errors)
+
+  - script: >
+      dotnet test --no-build --configuration $(buildConfiguration)
+      --logger trx --results-directory $(Agent.TempDirectory)/tests
+      --collect "XPlat Code Coverage"
+    displayName: Unit and integration tests
+
+  - task: PublishTestResults@2
+    displayName: Publish test results
+    condition: succeededOrFailed()
+    inputs:
+      testResultsFormat: VSTest
+      testResultsFiles: $(Agent.TempDirectory)/tests/**/*.trx
+
+  - task: PublishCodeCoverageResults@2
+    displayName: Publish code coverage
+    condition: succeededOrFailed()
+    inputs:
+      summaryFileLocation: $(Agent.TempDirectory)/tests/**/coverage.cobertura.xml
+
+  - script: dotnet publish src/Savings.Api --no-build --configuration $(buildConfiguration) --output $(Build.ArtifactStagingDirectory)/api
+    displayName: Publish API
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+
+  - script: |
+      dotnet tool restore
+      dotnet ef migrations bundle --project src/Savings.Api --configuration $(buildConfiguration) --output $(Build.ArtifactStagingDirectory)/migrations/efbundle
+    displayName: Build migration bundle
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+
+  - publish: $(Build.ArtifactStagingDirectory)
+    artifact: drop
+    displayName: Upload artifacts
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
